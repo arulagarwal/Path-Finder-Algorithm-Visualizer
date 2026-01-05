@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Boston Pathfinding</title>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+    <style>
+        #map { height: 90vh; }
+        #controls {
+            position: absolute;
+            top: 30px;
+            left: 30px;
+            z-index: 1000;
+            background: rgba(255,255,255,0.95);
+            padding: 20px 25px;
+            border-radius: 16px;
+            box-shadow: 0 2px 12px rgba(0,0,0,0.15);
+            min-width: 280px;
+        }
+        #metrics {
+            margin-top: 15px;
+            padding: 10px;
+            background: rgba(240,248,255,0.9);
+            border-radius: 8px;
+            border-left: 4px solid #007bff;
+            font-size: 0.9em;
+        }
+        #animationControls {
+            margin-top: 10px;
+            padding: 8px;
+            background: rgba(255,255,255,0.9);
+            border-radius: 6px;
+            border: 1px solid #ddd;
+        }
+        .speed-control {
+            display: flex;
+            align-items: center;
+            margin: 5px 0;
+        }
+        #speedSlider {
+            width: 120px;
+            margin: 0 10px;
+        }
+
+        /* Legend styles */
+        #legendToggle {
+            position: absolute;
+            top: 30px;
+            right: 30px;
+            z-index: 1000;
+            background: rgba(255,255,255,0.95);
+            padding: 8px 12px;
+            border-radius: 6px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+            cursor: pointer;
+            font-weight: bold;
+            font-size: 0.9em;
+            border: 1px solid #ccc;
+        }
+        #legendPanel {
+            position: absolute;
+            top: 70px;
+            right: 30px;
+            z-index: 1000;
+            background: rgba(248,249,250,0.95);
+            padding: 10px;
+            border-radius: 8px;
+            border: 1px solid #ccc;
+            box-shadow: 0 2px 12px rgba(0,0,0,0.15);
+            font-size: 0.85em;
+            display: none;
+        }
+        .color-item {
+            display: flex;
+            align-items: center;
+            margin: 4px 0;
+        }
+        .color-box {
+            width: 16px;
+            height: 16px;
+            margin-right: 8px;
+            border: 1px solid #ccc;
+            border-radius: 2px;
+        }
+    </style>
+</head>
+<body>
+    <div id="controls">
+        <h2 style="margin:0 0 10px 0;">Pathfinding Controls</h2>
+        <button id="clearBtn" style="font-size:1.2em; margin-bottom:10px;">Clear</button>
+        <br>
+        <label for="algoSelect" style="font-size:1.1em;">Algorithm:</label>
+        <select id="algoSelect" style="font-size:1.1em;">
+            <option value="astar">A*</option>
+            <option value="dijkstra">Dijkstra</option>
+        </select>
+        
+        <div id="animationControls">
+            <div class="speed-control">
+                <label style="font-size:0.9em;">Speed:</label>
+                <input type="range" id="speedSlider" min="1" max="10" value="4" step="1">
+                <span id="speedValue">Medium</span>
+            </div>
+            <button id="pauseBtn" style="font-size:0.9em; margin-top:5px;">Pause</button>
+        </div>
+        
+        <div id="metrics" style="display:none;">
+            <strong>Performance Metrics:</strong><br>
+            <span id="metricsContent"></span>
+        </div>
+    </div>
+
+    <!-- Legend Toggle -->
+    <div id="legendToggle">Legend</div>
+    <div id="legendPanel">
+        <strong>Color Legend:</strong>
+        <div id="colorLegend"></div>
+    </div>
+
+    <div id="map"></div>
+    <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+    <script>
+    const COLOR_SCHEME = {
+        visited_edges: '#0072B2',   // Blue - explored edges
+        current_path: '#E69F00',    // Orange - current path
+        final_path: '#d62728'       // Red - final path
+    };
+
+    const SPEED_SETTINGS = {
+        1: { delay: 2000, label: 'Very Slow' },
+        2: { delay: 1500, label: 'Slower' },
+        3: { delay: 1000, label: 'Slow' },
+        4: { delay: 500, label: 'Medium' },
+        5: { delay: 300, label: 'Medium+' },
+        6: { delay: 200, label: 'Fast' },
+        7: { delay: 100, label: 'Faster' },
+        8: { delay: 50, label: 'Very Fast' },
+        9: { delay: 25, label: 'Ultra Fast' },
+        10: { delay: 0, label: 'Instant' }
+    };
+
+    let map = L.map('map').setView([42.3601, -71.0589], 13);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+    let nodes = [];
+    let startMarker, endMarker, pathLine, currentPathLine;
+    let startNode = null, endNode = null;
+    let currentAlgorithm = 'astar';
+    let animationSpeed = 4;
+    let isAnimationPaused = false;
+
+    let allVisitedEdgeKeys = new Set();
+    let allVisitedEdgeLines = [];
+    let animationTimer = null;
+    let currentAnimationSteps = null;
+    let currentAnimationPath = null;
+    let currentStepIndex = 0;
+
+    // Speed control
+    document.getElementById('speedSlider').addEventListener('input', function() {
+        animationSpeed = parseInt(this.value);
+        document.getElementById('speedValue').textContent = SPEED_SETTINGS[animationSpeed].label;
+    });
+
+    // Pause/Resume
+    document.getElementById('pauseBtn').addEventListener('click', function() {
+        if (isAnimationPaused) {
+            isAnimationPaused = false;
+            this.textContent = 'Pause';
+            if (currentAnimationSteps && currentStepIndex < currentAnimationSteps.length) {
+                continueAnimation();
+            }
+        } else {
+            isAnimationPaused = true;
+            this.textContent = 'Resume';
+            if (animationTimer) {
+                clearTimeout(animationTimer);
+                animationTimer = null;
+            }
+        }
+    });
+
+    // Legend toggle
+    document.getElementById('legendToggle').addEventListener('click', function() {
+        const panel = document.getElementById('legendPanel');
+        panel.style.display = panel.style.display === 'block' ? 'none' : 'block';
+    });
+
+    function updateColorLegend() {
+        const colorLegend = document.getElementById('colorLegend');
+        colorLegend.innerHTML = `
+            <div class="color-item"><div class="color-box" style="background-color: ${COLOR_SCHEME.visited_edges}"></div>Explored Edges</div>
+            <div class="color-item"><div class="color-box" style="background-color: ${COLOR_SCHEME.current_path}"></div>Current Path</div>
+            <div class="color-item"><div class="color-box" style="background-color: ${COLOR_SCHEME.final_path}"></div>Final Path</div>
+        `;
+    }
+
+    fetch('/nodes').then(r => r.json()).then(data => {
+        nodes = data;
+        fetch('/boundary').then(r => r.json()).then(boundary => {
+            let coords = boundary.coordinates[0].map(pt => [pt[1], pt[0]]);
+            L.polygon(coords, {color: 'black', weight: 2, opacity: 0.8, fill: false}).addTo(map);
+        });
+
+        map.on('click', function(e) {
+            let lat = e.latlng.lat;
+            let lng = e.latlng.lng;
+            let nearest = null;
+            let minDist = Infinity;
+            nodes.forEach(node => {
+                const distance = haversineDistance(
+                    lat, lng, 
+                    node.lat, node.lng
+                );
+                
+                if (distance < minDist) {
+                    minDist = distance;
+                    nearest = node;
+                }
+            });
+            if (nearest) {
+                if (!startNode) {
+                    startNode = nearest.id;
+                    startMarker = L.marker([nearest.lat, nearest.lng]).addTo(map);
+                } else if (!endNode) {
+                    endNode = nearest.id;
+                    endMarker = L.marker([nearest.lat, nearest.lng]).addTo(map);
+                    runPathfinding();
+                }
+            }
+        });
+    });
+
+    document.getElementById('algoSelect').addEventListener('change', function() {
+        currentAlgorithm = this.value;
+        updateColorLegend();
+        if (startNode && endNode) {
+            clearVisualization();
+            runPathfinding();
+        }
+    });
+
+    function clearVisualization() {
+        if (animationTimer) clearTimeout(animationTimer);
+        isAnimationPaused = false;
+        document.getElementById('pauseBtn').textContent = 'Pause';
+        currentAnimationSteps = null;
+        currentAnimationPath = null;
+        currentStepIndex = 0;
+        if (pathLine) map.removeLayer(pathLine);
+        if (currentPathLine) map.removeLayer(currentPathLine);
+        allVisitedEdgeLines.forEach(line => map.removeLayer(line));
+        allVisitedEdgeLines = [];
+        allVisitedEdgeKeys.clear();
+    }
+
+    function runPathfinding() {
+        fetch('/route', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({start: startNode, goal: endNode, algo: currentAlgorithm})
+        })
+        .then(r => r.json())
+        .then(data => {
+            document.getElementById('metricsContent').innerHTML = `
+                <strong>Algorithm:</strong> ${currentAlgorithm.toUpperCase()}<br>
+                <strong>Path found in:</strong> ${data.metrics.time.toFixed(4)} seconds<br>
+                <strong>Memory usage:</strong> ${data.metrics.memory.toFixed(2)} MB<br>
+                <strong>Path length:</strong> ${data.path.length} nodes<br>
+                <strong>Steps explored:</strong> ${data.steps.length}
+            `;
+            document.getElementById('metrics').style.display = 'block';
+            currentAnimationSteps = data.steps;
+            currentAnimationPath = data.path;
+            currentStepIndex = 0;
+            animateSteps();
+        });
+    }
+
+    function continueAnimation() {
+        if (isAnimationPaused || !currentAnimationSteps) return;
+        if (currentStepIndex < currentAnimationSteps.length) {
+            drawCurrentStep(currentAnimationSteps[currentStepIndex]);
+            currentStepIndex++;
+            animationTimer = setTimeout(continueAnimation, SPEED_SETTINGS[animationSpeed].delay);
+        } else {
+            finishAnimation(currentAnimationPath);
+        }
+    }
+
+    function animateSteps() {
+        currentStepIndex = 0;
+        continueAnimation();
+    }
+
+    function drawCurrentStep(step) {
+        step.visited_edges.forEach(edge => {
+            let key = edge[0] + '-' + edge[1];
+            if (!allVisitedEdgeKeys.has(key)) {
+                let u = nodes.find(x => x.id === edge[0]);
+                let v = nodes.find(x => x.id === edge[1]);
+                if (u && v) {
+                    let line = L.polyline([[u.lat, u.lng], [v.lat, v.lng]], {
+                        color: COLOR_SCHEME.visited_edges, 
+                        weight: 2, opacity: 0.7
+                    }).addTo(map);
+                    allVisitedEdgeLines.push(line);
+                    allVisitedEdgeKeys.add(key);
+                }
+            }
+        });
+        if (currentPathLine) map.removeLayer(currentPathLine);
+        let latlngs = step.path.map(id => {
+            let n = nodes.find(x => x.id === id);
+            return [n.lat, n.lng];
+        });
+        if (latlngs.length > 0) {
+            currentPathLine = L.polyline(latlngs, {
+                color: COLOR_SCHEME.current_path, 
+                weight: 3, opacity: 0.8
+            }).addTo(map);
+        }
+    }
+
+    function finishAnimation(path) {
+        animationTimer = null;
+        if (currentPathLine) map.removeLayer(currentPathLine);
+        let finalLatLngs = path.map(id => {
+            let n = nodes.find(x => x.id === id);
+            return [n.lat, n.lng];
+        });
+        pathLine = L.polyline(finalLatLngs, {
+            color: COLOR_SCHEME.final_path, 
+            weight: 4, opacity: 1.0
+        }).addTo(map);
+        isAnimationPaused = false;
+        document.getElementById('pauseBtn').textContent = 'Pause';
+    }
+
+    document.getElementById('clearBtn').onclick = function() {
+        clearVisualization();
+        if (startMarker) map.removeLayer(startMarker);
+        if (endMarker) map.removeLayer(endMarker);
+        document.getElementById('metrics').style.display = 'none';
+        startNode = null;
+        endNode = null;
+    };
+
+    // Init legend
+    updateColorLegend();
+    document.getElementById('speedValue').textContent = SPEED_SETTINGS[animationSpeed].label;
+
+    // Haversine distance function
+    function haversineDistance(lat1, lon1, lat2, lon2) {
+        const R = 6371e3; // Earth radius in meters
+        const phi1 = lat1 * Math.PI/180;
+        const phi2 = lat2 * Math.PI/180;
+        const deltaPhi = (lat2-lat1) * Math.PI/180;
+        const deltaLambda = (lon2-lon1) * Math.PI/180;
+
+        const a = Math.sin(deltaPhi/2) * Math.sin(deltaPhi/2) +
+                Math.cos(phi1) * Math.cos(phi2) *
+                Math.sin(deltaLambda/2) * Math.sin(deltaLambda/2);
+        const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    return R * c;
+}
+    </script>
+</body>
+</html>
